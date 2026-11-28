@@ -31,24 +31,6 @@ type Allocation = {
   amount_cents: number
   poste_cr: string | null
   poste_bilan: string | null
-  transaction:
-    | {
-        id: string
-        tx_date: string
-        kind: TxKind
-        description: string | null
-        amount_cents: number
-        fiscal_year_id: string | null
-      }
-    | {
-        id: string
-        tx_date: string
-        kind: TxKind
-        description: string | null
-        amount_cents: number
-        fiscal_year_id: string | null
-      }[]
-    | null
 }
 
 type Issue = {
@@ -69,12 +51,6 @@ function euros(cents: number) {
   return `${(cents / 100).toFixed(2)} €`
 }
 
-function getTxFromAllocation(a: Allocation): Transaction | null {
-  const tx = a.transaction as any
-  if (!tx) return null
-  if (Array.isArray(tx)) return tx[0] ?? null
-  return tx
-}
 
 function isDateInFiscalYear(txDate: string, year: FiscalYear) {
   return txDate >= year.start_date && txDate <= year.end_date
@@ -144,52 +120,49 @@ export default function ControleIntegritePage() {
 
     setLoading(true)
 
-    const [{ data: txData, error: txError }, { data: allocData, error: allocError }] = await Promise.all([
-      supabase
-        .from('transactions')
-        .select('id,tx_date,kind,description,amount_cents,fiscal_year_id')
-        .eq('fiscal_year_id', selectedYearId)
-        .order('tx_date', { ascending: false })
-        .range(0, 9999),
+    // Étape 1 : charger les transactions de l'exercice
+    const { data: txData, error: txError } = await supabase
+      .from('transactions')
+      .select('id,tx_date,kind,description,amount_cents,fiscal_year_id')
+      .eq('fiscal_year_id', selectedYearId)
+      .order('tx_date', { ascending: false })
+      .range(0, 9999)
 
-      supabase
-        .from('transaction_allocations')
-        .select(`
-          id,
-          transaction_id,
-          budget_id,
-          category_id,
-          subcategory_id,
-          amount_cents,
-          poste_cr,
-          poste_bilan,
-          transaction:transactions(
-            id,
-            tx_date,
-            kind,
-            description,
-            amount_cents,
-            fiscal_year_id
-          )
-        `)
-        .range(0, 9999),
-    ])
-
-    if (txError || allocError) {
-      console.error(txError || allocError)
-      alert('Erreur chargement du contrôle')
+    if (txError) {
+      console.error(txError)
+      alert('Erreur chargement des transactions')
       setLoading(false)
       return
     }
 
     const txs = (txData ?? []) as Transaction[]
-    const allocs = ((allocData ?? []) as Allocation[]).filter((a) => {
-      const tx = getTxFromAllocation(a)
-      return tx?.fiscal_year_id === selectedYearId
-    })
+
+    // Étape 2 : charger uniquement les allocations liées aux transactions de cet exercice.
+    // On pagine par lot de 500 transaction_ids pour éviter les URLs trop longues.
+    const txIds = txs.map((t) => t.id)
+    const BATCH = 500
+    let allAllocs: Allocation[] = []
+
+    for (let i = 0; i < txIds.length; i += BATCH) {
+      const batch = txIds.slice(i, i + BATCH)
+      const { data: allocData, error: allocError } = await supabase
+        .from('transaction_allocations')
+        .select('id,transaction_id,budget_id,category_id,subcategory_id,amount_cents,poste_cr,poste_bilan')
+        .in('transaction_id', batch)
+        .range(0, 9999)
+
+      if (allocError) {
+        console.error(allocError)
+        alert('Erreur chargement des allocations')
+        setLoading(false)
+        return
+      }
+
+      allAllocs = allAllocs.concat((allocData ?? []) as Allocation[])
+    }
 
     setTransactions(txs)
-    setAllocations(allocs)
+    setAllocations(allAllocs)
     setLoading(false)
   }
 
