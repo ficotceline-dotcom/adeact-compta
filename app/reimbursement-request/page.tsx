@@ -153,7 +153,7 @@ export default function ReimbursementRequestPage() {
 
       if (insertErr) throw insertErr
 
-      // Notification Discord remboursements (via route API sécurisée)
+      // Notification Discord remboursements (appel direct depuis le navigateur)
       const euros = (amountCents / 100).toFixed(2).replace('.', ',')
       const budgetName = budgets.find((b) => b.id === budgetId)?.name ?? ''
       const message = [
@@ -163,11 +163,14 @@ export default function ReimbursementRequestPage() {
         `📁 Budget : ${budgetName}`,
       ].join('\n')
 
-      await fetch('/api/discord', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: 'remboursement', payload: { content: message } }),
-      }).catch(() => {})
+      const webhookUrl = process.env.NEXT_PUBLIC_DISCORD_WEBHOOK_REMBOURSEMENT
+      if (webhookUrl) {
+        await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: message }),
+        }).catch(() => {})
+      }
 
       alert('✅ Demande envoyée')
 
