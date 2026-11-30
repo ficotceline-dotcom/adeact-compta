@@ -32,7 +32,19 @@ async function sendToWebhook(url: string, payload: object) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   })
-  return { ok: res.ok, status: res.status }
+  let body: unknown = null
+  try { body = await res.json() } catch { body = await res.text().catch(() => null) }
+  console.log(`[discord] status=${res.status} body=${JSON.stringify(body)} url_prefix=${url.substring(0, 60)}`)
+  return { ok: res.ok, status: res.status, body }
+}
+
+// GET /api/discord → debug : indique quels webhooks sont configurés (sans exposer les URLs)
+export async function GET() {
+  return NextResponse.json({
+    configured: Object.fromEntries(
+      Object.entries(WEBHOOKS).map(([k, v]) => [k, !!v])
+    ),
+  })
 }
 
 export async function POST(req: NextRequest) {
