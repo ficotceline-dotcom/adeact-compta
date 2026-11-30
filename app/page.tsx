@@ -8,14 +8,6 @@ type Budget = {
   name: string
   is_archived: boolean | null
   ordre: number
-  discord_webhook_url?: string | null
-}
-
-type CategoryWithWebhook = {
-  id: string
-  name: string
-  budget_id: string
-  discord_webhook_url: string
 }
 
 type FiscalYear = {
@@ -148,7 +140,6 @@ export default function HomePage() {
   const [lastTxDate, setLastTxDate] = useState<string | null>(null)
   const [openBudgetId, setOpenBudgetId] = useState<string | null>(null)
   const [sendingDiscord, setSendingDiscord] = useState(false)
-  const [categoriesWithWebhook, setCategoriesWithWebhook] = useState<CategoryWithWebhook[]>([])
 
   useEffect(() => {
     load()
@@ -162,11 +153,10 @@ export default function HomePage() {
       { data: allocData, error: e2 },
       { data: fyData, error: e3 },
       { data: txDates, error: e4 },
-      { data: catWebhookData },
     ] = await Promise.all([
       supabase
         .from('budgets')
-        .select('id,name,is_archived,ordre,discord_webhook_url')
+        .select('id,name,is_archived,ordre')
         .eq('is_archived', false)
         .order('ordre'),
 
@@ -191,11 +181,6 @@ export default function HomePage() {
         .from('transactions')
         .select('tx_date'),
 
-      supabase
-        .from('categories')
-        .select('id,name,budget_id,discord_webhook_url')
-        .eq('kind', 'expense')
-        .not('discord_webhook_url', 'is', null),
     ])
 
     if (e1 || e2 || e3 || e4) {
@@ -218,7 +203,6 @@ export default function HomePage() {
     }
 
     setLastTxDate(getMaxTxDate(txDateRows))
-    setCategoriesWithWebhook((catWebhookData ?? []) as CategoryWithWebhook[])
     setLoading(false)
   }
 
@@ -252,25 +236,12 @@ export default function HomePage() {
   }, [allocations, selectedYear])
 
   async function sendDiscordUpdates() {
-    const budgetsWithWebhook = budgets.filter((b) => b.discord_webhook_url)
-    if (budgetsWithWebhook.length === 0 && categoriesWithWebhook.length === 0) {
-      alert("Aucun webhook Discord configure. Rendez-vous dans Admin > Referentiel pour en ajouter.")
-      return
-    }
-
     setSendingDiscord(true)
     let sent = 0
     let failed = 0
     const fyLabel = 'Total budget'
 
-    // Carte des noms de sous-catégories depuis toutes les allocations
-    const subNameMap = new Map<string, string>()
-    for (const a of allocations) {
-      const sub = firstObj(a.subcategory)
-      if (sub?.id) subNameMap.set(sub.id, sub.name)
-    }
-
-    // Charger le previsionnel une seule fois
+    // Charger le prévisionnel une seule fois
     const { data: forecastData } = await supabase
       .from('budget_forecasts')
       .select('budget_id,category_id,subcategory_id,amount_cents')
@@ -282,25 +253,27 @@ export default function HomePage() {
       amount_cents: number
     }[]
 
-    async function sendEmbed(webhookUrl: string, embed: object) {
+    // Envoi via la route API sécurisée (les URLs webhook restent côté serveur)
+    async function sendEmbed(budgetId: string, embed: object) {
       try {
-        const res = await fetch(webhookUrl, {
+        const res = await fetch('/api/discord', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ embeds: [embed] }),
+          body: JSON.stringify({ budgetId, payload: { embeds: [embed] } }),
         })
-        if (res.ok) { sent++ } else {
-          failed++
-          console.error('Discord error', res.status, await res.text())
-        }
+        const data = await res.json()
+        const channelsSent = (data.results ?? []).filter((r: { ok: boolean }) => r.ok).length
+        const channelsFailed = (data.results ?? []).filter((r: { ok: boolean }) => !r.ok).length
+        sent += channelsSent
+        failed += channelsFailed
       } catch (e) {
         failed++
-        console.error('Discord fetch error', e)
+        console.error('Discord API error', e)
       }
     }
 
-    // ── Webhook budget général : résumé par catégorie ──────────────────
-    for (const budget of budgetsWithWebhook) {
+    // ── Un message par budget : résumé par catégorie ──────────────────
+    for (const budget of budgets) {
       const budgetRows = allocations.filter((a) => {
         if (a.budget_id !== budget.id) return false
         const tx = firstObj(a.transaction)
@@ -332,7 +305,6 @@ export default function HomePage() {
           const real = realByCat.get(catId)?.amount ?? 0
           const prev = prevByCat.get(catId) ?? 0
           const name = realByCat.get(catId)?.name ?? '?'
-          const ecart = real - prev
           return {
             name,
             value: `Budget : ${centsToEuros(prev)} €\nDépensé : ${centsToEuros(real)} €\nSolde : **${centsToEuros(prev - real)} €**`,
@@ -345,8 +317,7 @@ export default function HomePage() {
         fields.push({ name: 'Aucune dépense', value: 'Rien pour cette période.', inline: false })
       }
 
-      const ecartTotal = totalReal - totalPrev
-      await sendEmbed(budget.discord_webhook_url!, {
+      await sendEmbed(budget.id, {
         title: `Budget ${budget.name} — Dépenses (${fyLabel})`,
         color: 0xe11d48,
         fields,
@@ -355,71 +326,11 @@ export default function HomePage() {
       })
     }
 
-    // ── Webhook par catégorie : détail par sous-catégorie ──────────────
-    for (const cat of categoriesWithWebhook) {
-      const catRows = allocations.filter((a) => {
-        if (a.budget_id !== cat.budget_id) return false
-        const tx = firstObj(a.transaction)
-        if (!tx) return false
-        return tx.kind === 'expense' && firstObj(a.category)?.id === cat.id
-      })
-
-      // Réalisé par sous-catégorie (id → { name, amount })
-      const realBySub = new Map<string, { name: string; amount: number }>()
-      for (const row of catRows) {
-        const sub = firstObj(row.subcategory)
-        const key = sub?.id ?? '__none__'
-        const name = sub?.name ?? 'Sans sous-categorie'
-        const prev = realBySub.get(key) ?? { name, amount: 0 }
-        realBySub.set(key, { name, amount: prev.amount + row.amount_cents })
-      }
-
-      // Prévisionnel par sous-catégorie
-      const prevBySub = new Map<string, number>()
-      for (const f of forecasts.filter((f) => f.category_id === cat.id && f.budget_id === cat.budget_id)) {
-        const key = f.subcategory_id ?? '__none__'
-        prevBySub.set(key, (prevBySub.get(key) ?? 0) + f.amount_cents)
-      }
-
-      const allSubIds = new Set([...realBySub.keys(), ...prevBySub.keys()])
-      const totalReal = Array.from(realBySub.values()).reduce((s, v) => s + v.amount, 0)
-      const totalPrev = Array.from(prevBySub.values()).reduce((s, v) => s + v, 0)
-
-      const fields = Array.from(allSubIds)
-        .map((subId) => {
-          const real = realBySub.get(subId)?.amount ?? 0
-          const prev = prevBySub.get(subId) ?? 0
-          // Résolution du nom : dépenses réelles > allocations connues > ignorer
-          const name = realBySub.get(subId)?.name ?? subNameMap.get(subId) ?? null
-          if (!name) return null // sous-catégorie inconnue (prévisionnel orphelin ou __none__ sans dépense)
-          return {
-            name,
-            value: `Budget : ${centsToEuros(prev)} €\nDépensé : ${centsToEuros(real)} €\nSolde : **${centsToEuros(prev - real)} €**`,
-            inline: true,
-          }
-        })
-        .filter((f): f is { name: string; value: string; inline: boolean } => f !== null)
-        .sort((a, b) => a.name.localeCompare(b.name))
-
-      if (fields.length === 0) {
-        fields.push({ name: 'Aucune dépense', value: 'Rien pour cette période.', inline: false })
-      }
-
-      const ecartTotal = totalReal - totalPrev
-      await sendEmbed(cat.discord_webhook_url, {
-        title: `${budgets.find((b) => b.id === cat.budget_id)?.name ?? ''} — ${cat.name} — Prévisionnel vs Réalisé (${fyLabel})`,
-        color: ecartTotal > 0 ? 0xe11d48 : 0x16a34a,
-        fields,
-        footer: { text: `Budget : ${centsToEuros(totalPrev)} € | Dépensé : ${centsToEuros(totalReal)} € | Solde : ${centsToEuros(totalPrev - totalReal)} €` },
-        timestamp: new Date().toISOString(),
-      })
-    }
-
     setSendingDiscord(false)
     if (failed === 0) {
-      alert(`Mise a jour Discord envoyee (${sent} message(s)) !`)
+      alert(`Mise à jour Discord envoyée (${sent} message(s)) !`)
     } else {
-      alert(`Envoye : ${sent}, Echecs : ${failed}. Verifiez les webhooks dans le referentiel.`)
+      alert(`Envoyé : ${sent}, Échecs : ${failed}.`)
     }
   }
 

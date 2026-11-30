@@ -573,15 +573,12 @@ export default function NewTransactionPage() {
           `Mets un ✅ sur ce message quand tu l'as uploadée, merci !`,
         ].join('\n')
 
-        const webhookUrl = process.env.NEXT_PUBLIC_DISCORD_RECEIPT_WEBHOOK_URL
-          || process.env.NEXT_PUBLIC_DISCORD_WEBHOOK_URL
-        if (webhookUrl) {
-          await fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content: message }),
-          }).catch(() => {})
-        }
+        // Notification Discord factures (via route API sécurisée)
+        await fetch('/api/discord', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel: 'maj-budget', payload: { content: message } }),
+        }).catch(() => {})
       }
 
       alert('✅ Transaction enregistrée !')
