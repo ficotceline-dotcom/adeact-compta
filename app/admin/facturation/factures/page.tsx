@@ -419,10 +419,10 @@ export default function InvoicesPage() {
                 <div
                   key={invoice.id}
                   style={{
-                    border: '1px solid #ddd',
+                    border: invoice.status === 'paid' ? '1px solid #86efac' : '1px solid #ddd',
                     borderRadius: 12,
                     padding: 16,
-                    background: 'white',
+                    background: invoice.status === 'paid' ? '#f0fdf4' : 'white',
                   }}
                 >
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 12 }}>

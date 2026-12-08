@@ -69,6 +69,7 @@ export default function QuotesPage() {
   const [saving, setSaving] = useState(false)
 
   const [quotes, setQuotes] = useState<Quote[]>([])
+  const [invoiceIdByQuoteId, setInvoiceIdByQuoteId] = useState<Record<string, string>>({})
 
   const [quoteDate, setQuoteDate] = useState(new Date().toISOString().slice(0, 10))
   const [customerName, setCustomerName] = useState('')
@@ -85,11 +86,17 @@ export default function QuotesPage() {
   async function load() {
     setLoading(true)
 
-    const { data, error } = await supabase
-      .from('quotes')
-      .select('*')
-      .order('quote_date', { ascending: false })
-      .order('created_at', { ascending: false })
+    const [{ data, error }, { data: invData }] = await Promise.all([
+      supabase
+        .from('quotes')
+        .select('*')
+        .order('quote_date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('invoices')
+        .select('id,quote_id')
+        .not('quote_id', 'is', null),
+    ])
 
     if (error) {
       console.error(error)
@@ -99,6 +106,12 @@ export default function QuotesPage() {
     }
 
     setQuotes((data ?? []) as Quote[])
+
+    const map: Record<string, string> = {}
+    for (const inv of (invData ?? [])) {
+      if (inv.quote_id) map[inv.quote_id] = inv.id
+    }
+    setInvoiceIdByQuoteId(map)
     setLoading(false)
   }
 
@@ -430,15 +443,33 @@ export default function QuotesPage() {
                         color: 'inherit',
                       }}
                     >
-                      Voir / PDF
+                      Voir devis / PDF
                     </a>
 
-                    <button
-                      onClick={() => transformToInvoice(quote.id)}
-                      disabled={quote.status === 'invoiced'}
-                    >
-                      Transformer en facture
-                    </button>
+                    {quote.status === 'invoiced' && invoiceIdByQuoteId[quote.id] ? (
+                      <a
+                        href={`/admin/facturation/factures/${invoiceIdByQuoteId[quote.id]}`}
+                        style={{
+                          textDecoration: 'none',
+                          border: '1px solid #16a34a',
+                          borderRadius: 8,
+                          padding: '8px 10px',
+                          textAlign: 'center',
+                          color: '#16a34a',
+                          fontWeight: 700,
+                          background: '#f0fdf4',
+                        }}
+                      >
+                        Voir la facture →
+                      </a>
+                    ) : (
+                      <button
+                        onClick={() => transformToInvoice(quote.id)}
+                        disabled={quote.status === 'invoiced'}
+                      >
+                        Transformer en facture
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
