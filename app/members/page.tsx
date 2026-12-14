@@ -60,27 +60,23 @@ export default function MembersPage() {
   const groups = useMemo(() => {
     const budgetByName = new Map(budgets.map((b) => [b.name, b]))
 
-    // Une personne cotise une seule fois : on retient le total payé le plus élevé
-    // parmi toutes ses lignes (toutes productions confondues).
-    const paidByPerson = new Map<string, number>()
-    const dueByPerson = new Map<string, number>()
-    for (const r of rows) {
-      const k = normName(r.full_name)
-      paidByPerson.set(k, Math.max(paidByPerson.get(k) ?? 0, r.paid_cents))
-      dueByPerson.set(k, Math.max(dueByPerson.get(k) ?? 0, r.due_cents))
-    }
-
+    // Chaque production a sa propre cotisation : le payé/dû est calculé par ligne
+    // (une personne présente dans plusieurs productions apparaît dans chacune).
     const byBudget = new Map<string, { name: string; paid: number; due: number }[]>()
     for (const r of rows) {
       const bName = r.budget ?? 'Sans production'
-      // On masque les productions archivées (spectacles terminés)
+      // Uniquement les productions en cours : pas d'archivées, pas les budgets "Association"
       if (budgetByName.get(bName)?.is_archived) continue
+      if (bName.startsWith('Association')) continue
 
       const k = normName(r.full_name)
-      const due = Math.max(dueByPerson.get(k) ?? 0, DEFAULT_DUE_CENTS)
       const list = byBudget.get(bName) ?? []
       if (!list.some((x) => normName(x.name) === k)) {
-        list.push({ name: r.full_name, paid: paidByPerson.get(k) ?? 0, due })
+        list.push({
+          name: r.full_name,
+          paid: r.paid_cents,
+          due: Math.max(r.due_cents, DEFAULT_DUE_CENTS),
+        })
       }
       byBudget.set(bName, list)
     }
